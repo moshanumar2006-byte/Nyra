@@ -1,0 +1,78 @@
+name: Build NYRA APK from ZIP
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: |
+          ZIP=$(ls NYRA_Android_Project*.zip | head -1)
+          echo "Using $ZIP"
+          unzip -q "$ZIP" -d _src
+          PROJ=$(dirname "$(find _src -name settings.gradle | head -1)")
+          echo "PROJ=$PWD/$PROJ" >> "$GITHUB_ENV"
+      - name: Apply build fixes
+        run: |
+          cd "$PROJ"
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("app/build.gradle")
+          s = p.read_text()
+          if "abiFilters" not in s:
+              s = s.replace("python { version", "ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }\n        python { version", 1)
+              p.write_text(s)
+          assert "abiFilters" in p.read_text()
+          m = pathlib.Path("app/src/main/java/com/nyra/assistant/MainActivity.java")
+          t = m.read_text(encoding="utf-8")
+          if "import android.graphics.drawable.GradientDrawable;" not in t:
+              t = t.replace("import android.graphics.*;", "import android.graphics.*; import android.graphics.drawable.GradientDrawable;", 1)
+              m.write_text(t, encoding="utf-8")
+          assert "import android.graphics.drawable.GradientDrawable;" in m.read_text(encoding="utf-8")
+          print("fixes applied")
+          print(p.read_text())
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Android SDK (preinstalled on the runner)
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: NYRA tests
+        run: |
+          cd "$PROJ"
+          python -m pip install --quiet pytest requests
+          PYTHONPATH=app/src/main/python python -m pytest -q app/src/main/python/tests
+      - name: Build debug APK
+        run: |
+          set -o pipefail
+          cd "$PROJ"
+          gradle --no-daemon --console=plain assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+      - name: Error summary
+        if: failure()
+        run: |
+          {
+            echo '### Gradle errors'
+            echo '```'
+            grep -n -B2 -A14 -E "What went wrong|error:|FAILURE" "$GITHUB_WORKSPACE/gradle.log" | head -120
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NYRA-debug-apk
+          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
