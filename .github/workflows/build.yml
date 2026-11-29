@@ -1,0 +1,45 @@
+name: Build NYRA APK from ZIP
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: |
+          ZIP=$(ls NYRA_Android_Project*.zip | head -1)
+          echo "Using $ZIP"
+          unzip -q "$ZIP" -d _src
+          PROJ=$(dirname "$(find _src -name settings.gradle | head -1)")
+          echo "PROJ=$PWD/$PROJ" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: NYRA tests
+        run: |
+          cd "$PROJ"
+          python -m pip install --quiet pytest requests
+          PYTHONPATH=app/src/main/python python -m pytest -q app/src/main/python/tests
+      - name: Build debug APK
+        run: |
+          cd "$PROJ"
+          gradle --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NYRA-debug-apk
+          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
